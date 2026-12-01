@@ -7,12 +7,16 @@
 #endif
 
 #include "mex.h"
-#ifdef _WIN32
+#if defined(__has_include) && __has_include("neuronapi.h")
+// Found on the include path, e.g. -I<site-packages>/neuron/.data/include (CI).
+#include "neuronapi.h"
+#elif defined(_WIN32)
 #include "C:\nrn\include\neuronapi.h"
 #else
 #include "/usr/local/include/neuronapi.h"
 #endif
 #include <stdio.h>
+#include <cstdlib>
 #include <array>
 #include <tuple>
 #include <unordered_map>
@@ -1464,21 +1468,30 @@ void nrn_distance(const mxArray* prhs[], mxArray* plhs[]) {
 
 void mexFunction(int nlhs, mxArray *plhs[], int nrhs, const mxArray *prhs[]) {
     if (!neuron_handle) {
+        // NRN_LIBMODLREG and NRN_LIBNRNIV, when set, override the compiled-in
+        // paths. neuron.launch() sets them to the copies bundled in a packaged
+        // toolbox (e.g. for MATLAB Online). The literal fallbacks below are the
+        // strings install.sh rewrites, so a local install behaves as before.
+        const char* modlreg_env = std::getenv("NRN_LIBMODLREG");
+        const char* nrniv_env = std::getenv("NRN_LIBNRNIV");
+        const bool use_modlreg_env = modlreg_env && *modlreg_env;
+        const bool use_nrniv_env = nrniv_env && *nrniv_env;
+
         #ifndef _WIN32
         // Load the wrapper library first, with RTLD_GLOBAL so modl_reg and any
         // other symbols it defines are visible when libnrniv is loaded next.
-        DLL_HANDLE wrapper_handle = DLL_LOAD_GLOBAL("libmodlreg.dylib");
+        DLL_HANDLE wrapper_handle = use_modlreg_env ? DLL_LOAD_GLOBAL(modlreg_env) : DLL_LOAD_GLOBAL("libmodlreg.dylib");
         if (!wrapper_handle) {
-            mexErrMsgIdAndTxt("load_neuron:loadFailure", "Failed to load libmodlreg.dylib: %s", DLL_ERROR());
+            mexErrMsgIdAndTxt("load_neuron:loadFailure", "Failed to load libmodlreg: %s", DLL_ERROR());
             return;
         }
         #endif
-    
+
         // Load the NEURON library next
         #ifndef _WIN32
-        neuron_handle = DLL_LOAD("/usr/local/lib/libnrniv.dylib");
+        neuron_handle = use_nrniv_env ? DLL_LOAD(nrniv_env) : DLL_LOAD("/usr/local/lib/libnrniv.dylib");
         #else
-        neuron_handle = DLL_LOAD("c:\\nrn\\bin\\libnrniv.dll");
+        neuron_handle = use_nrniv_env ? DLL_LOAD(nrniv_env) : DLL_LOAD("c:\\nrn\\bin\\libnrniv.dll");
         #endif
         if (!neuron_handle) {
             #ifdef _WIN32
