@@ -5,7 +5,8 @@ function n = launch()
 % A packaged toolbox (the File Exchange .mltbx, which is also what MATLAB
 % Online installs) carries its own NEURON under nrn/<arch>/. When that folder
 % exists, the MEX loads that NEURON instead of a locally installed one.
-% Set NRN_LIBNRNIV before starting MATLAB to use a different libnrniv.
+% NRN_LIBNRNIV set before starting MATLAB still overrides it (handled in
+% the MEX).
     bundle = bundled_neuron();
     if isempty(bundle)
         neuron_api();  % no bundle (git checkout + install.sh): as before
@@ -20,11 +21,12 @@ end
 
 function bundle = bundled_neuron()
     bundle = [];
-    if ~isempty(getenv('NRN_LIBNRNIV'))
-        return  % explicit override wins
+    % The bundle sits next to the MEX file, at the toolbox root.
+    mex_file = which('neuron_api');
+    if isempty(mex_file)
+        return
     end
-    toolbox_root = fileparts(fileparts(mfilename('fullpath')));
-    folder = fullfile(toolbox_root, 'nrn', computer('arch'));
+    folder = fullfile(fileparts(mex_file), 'nrn', computer('arch'));
     if ~isfolder(folder)
         return
     end

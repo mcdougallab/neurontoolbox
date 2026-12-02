@@ -162,7 +162,7 @@ jobs:
         continue-on-error: true
         uses: matlab-actions/run-command@v3
         with:
-          command: addpath("stage"); addpath(genpath("stage/examples")); fprintf("bundle folder found = %d\n", isfolder(fullfile(pwd, "stage", "nrn", computer("arch")))); results = runtests("tests"); disp(table(results)); assertSuccess(results);
+          command: addpath("stage"); addpath(genpath("stage/examples")); disp(which("neuron.launch")); disp(which("neuron_api")); fprintf("NRN_LIBNRNIV=[%s]\n", getenv("NRN_LIBNRNIV")); results = runtests("tests"); disp(table(results)); assertSuccess(results);
 
       - uses: actions/upload-artifact@v4
         with:

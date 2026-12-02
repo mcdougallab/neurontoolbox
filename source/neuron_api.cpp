@@ -1482,17 +1482,18 @@ static bool is_load_call(int nrhs, const mxArray* prhs[]) {
 void mexFunction(int nlhs, mxArray *plhs[], int nrhs, const mxArray *prhs[]) {
     if (!neuron_handle) {
         // Library paths, in order of preference:
-        // 1. neuron_api('load', libnrniv, libmodlreg, neuronhome), which
+        // 1. NRN_LIBNRNIV / NRN_LIBMODLREG from the environment MATLAB
+        //    started with: an explicit override.
+        // 2. neuron_api('load', libnrniv, libmodlreg, neuronhome), which
         //    neuron.launch() uses for the NEURON bundled in a packaged toolbox
-        //    (File Exchange / MATLAB Online). The paths are passed as
-        //    arguments, not through MATLAB's setenv, which the MEX did not see
-        //    in CI. NEURONHOME and HOC_LIBRARY_PATH are set here for the same
-        //    reason.
-        // 2. NRN_LIBNRNIV / NRN_LIBMODLREG from the environment MATLAB started with.
+        //    (File Exchange / MATLAB Online). NEURONHOME and HOC_LIBRARY_PATH
+        //    are set here, in the C environment libnrniv reads.
         // 3. The literal paths below, which install.sh rewrites, so a local
         //    install behaves as before.
+        const char* nrniv_override = std::getenv("NRN_LIBNRNIV");
+        const bool has_override = nrniv_override && *nrniv_override;
         std::string nrniv_arg, modlreg_arg;
-        if (is_load_call(nrhs, prhs)) {
+        if (!has_override && is_load_call(nrhs, prhs)) {
             nrniv_arg = getStringFromMxArray(prhs[1]);
             modlreg_arg = getStringFromMxArray(prhs[2]);
             std::string neuron_home = getStringFromMxArray(prhs[3]);
@@ -1502,7 +1503,7 @@ void mexFunction(int nlhs, mxArray *plhs[], int nrhs, const mxArray *prhs[]) {
             }
         }
         const char* modlreg_env = !modlreg_arg.empty() ? modlreg_arg.c_str() : std::getenv("NRN_LIBMODLREG");
-        const char* nrniv_env = !nrniv_arg.empty() ? nrniv_arg.c_str() : std::getenv("NRN_LIBNRNIV");
+        const char* nrniv_env = !nrniv_arg.empty() ? nrniv_arg.c_str() : nrniv_override;
         const bool use_modlreg_env = modlreg_env && *modlreg_env;
         const bool use_nrniv_env = nrniv_env && *nrniv_env;
 
