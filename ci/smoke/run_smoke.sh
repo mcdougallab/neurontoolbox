@@ -3,8 +3,8 @@
 #
 # Compiles source/neuron_api.cpp against a stub mex.h plus a tiny mock of the
 # mx/mex runtime, then, in an empty environment, loads the bundled libnrniv
-# the same way neuron.launch() does (NRN_LIBNRNIV, NRN_LIBMODLREG, NEURONHOME)
-# and runs a Hodgkin-Huxley soma. Passes if the soma spikes.
+# the same way neuron.launch() does (neuron_api('load', libnrniv, libmodlreg,
+# neuronhome)) and runs a Hodgkin-Huxley soma. Passes if the soma spikes.
 #
 # Usage: ci/smoke/run_smoke.sh <bundle dir, e.g. stage/nrn/glnxa64> <neuronapi.h include dir>
 set -euo pipefail
@@ -19,10 +19,9 @@ g++ -std=c++17 -I"$here" -c "$here/mock_mex.cpp" -o "$work/mock_mex.o"
 g++ -static-libstdc++ "$work/neuron_api.o" "$work/mock_mex.o" -ldl -o "$work/mexdriver"
 
 out=$(env -i \
-  NRN_LIBNRNIV="$bundle/lib/libnrniv.so" \
-  NRN_LIBMODLREG="$bundle/lib/libmodlreg.so" \
-  NEURONHOME="$bundle/share/nrn" \
-  HOC_LIBRARY_PATH="$bundle/share/nrn/lib/hoc" \
+  SMOKE_LIBNRNIV="$bundle/lib/libnrniv.so" \
+  SMOKE_LIBMODLREG="$bundle/lib/libmodlreg.so" \
+  SMOKE_NEURONHOME="$bundle/share/nrn" \
   "$work/mexdriver" \
   'load_file("stdrun.hoc")' 'create soma' 'access soma' \
   'soma { L = 20 diam = 20 insert hh }' \

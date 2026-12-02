@@ -155,14 +155,14 @@ jobs:
         with:
           command: addpath("ci"); package_toolbox("stage", "${{ steps.version.outputs.version }}", "dist/NEURON_Toolbox.mltbx")
 
-      # Best effort: the free public-repo license is documented as not covering
-      # "external language interfaces", which may include loading a MEX. The
-      # bundle smoke test above is the real gate; this one is informational.
+      # Informational for now: some tests need nrnivmodl or plotting, which
+      # the bundle does not cover. The first CI run (2026-12-02) showed the
+      # MEX does load under the free public-repo license.
       - name: Run the toolbox tests in MATLAB (informational)
         continue-on-error: true
         uses: matlab-actions/run-command@v3
         with:
-          command: addpath("stage"); addpath(genpath("stage/examples")); results = runtests("tests"); disp(table(results)); assertSuccess(results);
+          command: addpath("stage"); addpath(genpath("stage/examples")); fprintf("bundle folder found = %d\n", isfolder(fullfile(pwd, "stage", "nrn", computer("arch")))); results = runtests("tests"); disp(table(results)); assertSuccess(results);
 
       - uses: actions/upload-artifact@v4
         with:

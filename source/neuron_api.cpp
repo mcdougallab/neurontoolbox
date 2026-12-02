@@ -1466,14 +1466,43 @@ void nrn_distance(const mxArray* prhs[], mxArray* plhs[]) {
 
 
 
+// Set a variable in this process's C environment, where libnrniv reads it.
+static void set_process_env(const char* name, const std::string& value) {
+#ifdef _WIN32
+    _putenv_s(name, value.c_str());
+#else
+    setenv(name, value.c_str(), 1);
+#endif
+}
+
+static bool is_load_call(int nrhs, const mxArray* prhs[]) {
+    return nrhs >= 4 && getStringFromMxArray(prhs[0]) == "load";
+}
+
 void mexFunction(int nlhs, mxArray *plhs[], int nrhs, const mxArray *prhs[]) {
     if (!neuron_handle) {
-        // NRN_LIBMODLREG and NRN_LIBNRNIV, when set, override the compiled-in
-        // paths. neuron.launch() sets them to the copies bundled in a packaged
-        // toolbox (e.g. for MATLAB Online). The literal fallbacks below are the
-        // strings install.sh rewrites, so a local install behaves as before.
-        const char* modlreg_env = std::getenv("NRN_LIBMODLREG");
-        const char* nrniv_env = std::getenv("NRN_LIBNRNIV");
+        // Library paths, in order of preference:
+        // 1. neuron_api('load', libnrniv, libmodlreg, neuronhome), which
+        //    neuron.launch() uses for the NEURON bundled in a packaged toolbox
+        //    (File Exchange / MATLAB Online). The paths are passed as
+        //    arguments, not through MATLAB's setenv, which the MEX did not see
+        //    in CI. NEURONHOME and HOC_LIBRARY_PATH are set here for the same
+        //    reason.
+        // 2. NRN_LIBNRNIV / NRN_LIBMODLREG from the environment MATLAB started with.
+        // 3. The literal paths below, which install.sh rewrites, so a local
+        //    install behaves as before.
+        std::string nrniv_arg, modlreg_arg;
+        if (is_load_call(nrhs, prhs)) {
+            nrniv_arg = getStringFromMxArray(prhs[1]);
+            modlreg_arg = getStringFromMxArray(prhs[2]);
+            std::string neuron_home = getStringFromMxArray(prhs[3]);
+            if (!neuron_home.empty()) {
+                set_process_env("NEURONHOME", neuron_home);
+                set_process_env("HOC_LIBRARY_PATH", neuron_home + "/lib/hoc");
+            }
+        }
+        const char* modlreg_env = !modlreg_arg.empty() ? modlreg_arg.c_str() : std::getenv("NRN_LIBMODLREG");
+        const char* nrniv_env = !nrniv_arg.empty() ? nrniv_arg.c_str() : std::getenv("NRN_LIBNRNIV");
         const bool use_modlreg_env = modlreg_env && *modlreg_env;
         const bool use_nrniv_env = nrniv_env && *nrniv_env;
 
@@ -1718,7 +1747,10 @@ void mexFunction(int nlhs, mxArray *plhs[], int nrhs, const mxArray *prhs[]) {
     }
     if (nrhs) {
         std::string name = getStringFromMxArray(prhs[0]);
-        
+        if (name == "load") {
+            return;  // handled above on the first call; later calls are no-ops
+        }
+
         auto item = function_map.find(name);
         if (item != function_map.end()) {
             // call it

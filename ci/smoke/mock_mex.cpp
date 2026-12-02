@@ -29,15 +29,22 @@ int mexPrintf(const char* fmt, ...) { va_list ap; va_start(ap, fmt); int r = vpr
 int mexEvalString(const char*) { return 0; }
 int mexCallMATLAB(int, mxArray**, int, mxArray**, const char*) { return 1; }
 }
-static void call(const char* fn, const char* arg, mxArray** out) {
-  const mxArray* in[2] = { mxCreateString(fn), arg ? mxCreateString(arg) : nullptr };
-  mexFunction(out ? 1 : 0, out, arg ? 2 : 1, in);
+#include <vector>
+static void call(std::vector<const char*> args, mxArray** out) {
+  std::vector<const mxArray*> in;
+  for (auto a : args) in.push_back(mxCreateString(a));
+  mexFunction(out ? 1 : 0, out, (int)in.size(), in.data());
 }
 int main(int argc, char** argv) {
-  // argv[1..]: HOC statements to run in order; then print t and the value of `peak`.
-  for (int i = 1; i < argc; ++i) call("nrn_hoc_call", argv[i], nullptr);
+  // Like neuron.launch() with a bundle: pass the paths as arguments. The
+  // environment is otherwise empty, so this also checks that the MEX sets
+  // NEURONHOME / HOC_LIBRARY_PATH itself.
+  const char* nrniv = getenv("SMOKE_LIBNRNIV");
+  if (nrniv) call({"load", nrniv, getenv("SMOKE_LIBMODLREG"), getenv("SMOKE_NEURONHOME")}, nullptr);
+  // argv[1..]: HOC statements to run in order; then print the value of `peak`.
+  for (int i = 1; i < argc; ++i) call({"nrn_hoc_call", argv[i]}, nullptr);
   mxArray* out[1] = { nullptr };
-  call("nrn_get_value", "peak", out);
+  call({"nrn_get_value", "peak"}, out);
   printf("peak (read back through nrn_get_value) = %.4f\n", mxGetScalar(out[0]));
   return 0;
 }
