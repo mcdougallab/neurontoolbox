@@ -30,14 +30,25 @@ function bundle = bundled_neuron()
     if ~isfolder(folder)
         return
     end
-    if ismac
-        ext = '.dylib';
-    elseif ispc
-        ext = '.dll';
+    % Same relative paths as in NEURON's pip wheel (ci/neuron_wheel.py).
+    if ispc
+        candidates = {fullfile('bin', 'nrniv.dll'), fullfile('bin', 'libnrniv.dll'), ...
+                      fullfile('lib', 'libnrniv.dll')};
+        libmodlreg = '';  % not used on Windows
+    elseif ismac
+        candidates = {fullfile('lib', 'libnrniv.dylib')};
+        libmodlreg = fullfile(folder, 'lib', 'libmodlreg.dylib');
     else
-        ext = '.so';
+        candidates = {fullfile('lib', 'libnrniv.so')};
+        libmodlreg = fullfile(folder, 'lib', 'libmodlreg.so');
     end
-    bundle.libnrniv = fullfile(folder, 'lib', ['libnrniv' ext]);
-    bundle.libmodlreg = fullfile(folder, 'lib', ['libmodlreg' ext]);
-    bundle.home = fullfile(folder, 'share', 'nrn');
+    for k = 1:numel(candidates)
+        libnrniv = fullfile(folder, candidates{k});
+        if isfile(libnrniv)
+            bundle.libnrniv = libnrniv;
+            bundle.libmodlreg = libmodlreg;
+            bundle.home = fullfile(folder, 'share', 'nrn');
+            return
+        end
+    end
 end

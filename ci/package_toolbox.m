@@ -27,11 +27,14 @@ function package_toolbox(stage_dir, version, output_file)
     opts.OutputFile = output_file;
     % Keep in step with the MATLAB release the MEX is built against in CI.
     opts.MinimumMatlabRelease = "R2024b";
-    % Linux and MATLAB Online get a bundled NEURON. macOS and Windows keep
-    % their defaults (supported); there they still need install.sh /
-    % install.bat, as today. (R2024b has no "Mac" field, so it is not set.)
+    % The CI bundles NEURON for Linux (also MATLAB Online), Apple silicon
+    % Macs and Windows. Without a bundle for its platform (Intel Mac), the
+    % toolbox uses a NEURON set up by install.sh, as before.
+    % (Maci64 is the struct's name for macOS; there is no "Mac" field.)
     opts.SupportedPlatforms.Glnxa64 = true;
     opts.SupportedPlatforms.MatlabOnline = true;
+    opts.SupportedPlatforms.Maci64 = true;
+    opts.SupportedPlatforms.Win64 = true;
 
     [out_dir, ~, ~] = fileparts(output_file);
     if strlength(out_dir) > 0 && ~isfolder(out_dir)
