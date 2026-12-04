@@ -143,7 +143,8 @@ jobs:
 
   macos:
     name: Build for macOS (Apple silicon)
-    runs-on: macos-14
+    # macos-14 is retired ("configuration ... not supported", 2026-12-04).
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -163,19 +164,32 @@ jobs:
         with:
           release: ${{ env.MATLAB_RELEASE }}
 
-      # Same as install.sh's macOS path. 11.0 is the NEURON wheel's own floor.
-      - name: Build libmodlreg
+      - name: Find matlabroot
+        run: |
+          root=$(python -c 'import os, shutil, sys; print(os.path.dirname(os.path.dirname(os.path.realpath(shutil.which("matlab")))))')
+          test -f "$root/extern/include/mex.h"
+          test -f "$root/bin/maca64/libmex.dylib"
+          echo "MATLAB_ROOT=$root" >> "$GITHUB_ENV"
+
+      # install.sh's direct-compiler path for macOS (clang++, not `mex`, so
+      # the runner's Xcode does not have to be one that MATLAB's mex knows).
+      # Instead of install.sh's -rpath to this runner's MATLAB, which would be
+      # wrong elsewhere, @executable_path: MATLAB's own executable sits in
+      # bin/maca64 next to libmex. The deployment target is libmex's own, as
+      # in install.sh.
+      - name: Build libmodlreg and the MEX
         run: |
           mkdir -p build
-          cc -O2 -arch arm64 -mmacosx-version-min=11.0 -dynamiclib -undefined dynamic_lookup \
+          target=$(vtool -show-build "$MATLAB_ROOT/bin/maca64/libmex.dylib" | awk '/minos/{print $2; exit}')
+          echo "macOS deployment target: ${target:=11.0}"
+          cc -O2 -arch arm64 -mmacosx-version-min="$target" -dynamiclib -undefined dynamic_lookup \
             -o build/libmodlreg.dylib source/modl_reg.c
-
-      # MATLAB's mex with Xcode's clang, which install.sh also tries first.
-      - name: Build the MEX
-        uses: matlab-actions/run-command@v3
-        with:
-          command: |
-            mex('CXXFLAGS=$CXXFLAGS -std=c++17', ['-I' getenv('NRN_INCLUDE')], 'source/neuron_api.cpp', '-outdir', 'build', '-output', 'neuron_api')
+          clang++ -std=c++17 -O2 -arch arm64 -mmacosx-version-min="$target" -fPIC -DMATLAB_MEX_FILE \
+            -I"$MATLAB_ROOT/extern/include" -I"$NRN_INCLUDE" \
+            -c source/neuron_api.cpp -o build/neuron_api.o
+          clang++ -arch arm64 -mmacosx-version-min="$target" -bundle \
+            -L"$MATLAB_ROOT/bin/maca64" -Wl,-rpath,@executable_path \
+            build/neuron_api.o -lmex -lmx -o build/neuron_api.mexmaca64
 
       - name: Collect the macOS bundle
         run: |
