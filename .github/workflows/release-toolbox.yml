@@ -1,0 +1,396 @@
+name: Package toolbox for File Exchange
+
+# What this does, in order:
+#   1. On Linux, macOS (Apple silicon) and Windows runners: pip installs NEURON
+#      from PyPI (no NEURON build here), builds the MEX (and libmodlreg) against
+#      it, and collects libnrniv + NEURON's hoc library into nrn/<arch>/, so
+#      the toolbox carries its own NEURON. Each platform then runs an action
+#      potential in MATLAB with its bundle.
+#   2. Combines all platforms into one .mltbx and, for a vX.Y.Z tag, publishes
+#      a GitHub release with the .mltbx attached. File Exchange (connected via
+#      "GitHub Releases") picks that release up and serves the .mltbx, which
+#      is also what MATLAB Online installs.
+#
+# Pull requests and manual runs stop after packaging and upload the .mltbx as
+# a workflow artifact, so it can be tried by hand. They package whichever
+# platforms built; a release needs all three.
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - '.github/workflows/release-toolbox.yml'
+      - 'ci/**'
+      - 'source/**'
+      - '\+neuron/**'  # '+' is special in path filters
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # pip install specs for NEURON. All 78 C API functions neuron_api.cpp
+  # loads are exported, with the same signatures, by neuron 9.0.2 (Linux,
+  # macOS) and neuron-nightly 9.1.0.dev55 (Windows) (checked 2026-12-04).
+  NEURON_PIP: neuron==9.0.2
+  # Windows wheels exist only in neuron-nightly until NEURON 9.1.0 is
+  # released. Then change this to neuron==9.1.0 (see ci/README.md).
+  NEURON_PIP_WINDOWS: neuron-nightly
+  # MEX files built against an older MATLAB load in newer ones, and MATLAB
+  # Online runs the newest release. Keep in step with MinimumMatlabRelease in
+  # ci/package_toolbox.m.
+  MATLAB_RELEASE: R2024b
+  # Same pinned PyPA image as myneuron's beta-linux workflow. Building inside
+  # it caps the glibc the MEX needs at 2.28, the same floor as NEURON's wheel.
+  # A MEX built directly on ubuntu-24.04 needs glibc 2.38, and "GLIBC_2.xx not
+  # found" is the documented way MEX files fail in MATLAB Online.
+  MANYLINUX_IMAGE: quay.io/pypa/manylinux_2_28_x86_64@sha256:0d9c2a66a745961947a8cecbe217ca0a7ee7a5849ba2517f20f9581d18444977
+
+concurrency:
+  group: release-toolbox-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  linux:
+    name: Build for Linux and MATLAB Online
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install NEURON from PyPI
+        run: |
+          python -m pip install "$NEURON_PIP"
+          python ci/neuron_wheel.py locate >> "$GITHUB_ENV"
+
+      # MATLAB is needed for mex.h and libmex/libmx (to build the MEX) and to
+      # run it. Free on GitHub-hosted runners for public repos.
+      - uses: matlab-actions/setup-matlab@v3
+        with:
+          release: ${{ env.MATLAB_RELEASE }}
+
+      - name: Find matlabroot
+        run: |
+          root=$(dirname "$(dirname "$(readlink -f "$(command -v matlab)")")")
+          test -f "$root/extern/include/mex.h"
+          test -f "$root/bin/glnxa64/libmex.so"
+          echo "MATLAB_ROOT=$root" >> "$GITHUB_ENV"
+
+      # Same flags as install.sh's Linux path (g++ directly, not `mex`, with
+      # -static-libstdc++ so MATLAB's older libstdc++ does not matter), minus
+      # the -rpath to this runner's MATLAB, which would be wrong elsewhere.
+      - name: Build libmodlreg and the MEX on the glibc 2.28 baseline
+        run: |
+          mkdir -p build
+          docker run --rm \
+            -v "$PWD:/src" -w /src \
+            -v "$MATLAB_ROOT:/matlab:ro" \
+            -v "$NRN_DATA:/nrn:ro" \
+            "$MANYLINUX_IMAGE" bash -euo pipefail -c '
+              cc -O2 -shared -fPIC -o build/libmodlreg.so source/modl_reg.c
+              g++ -std=c++17 -O2 -fPIC -DMATLAB_MEX_FILE \
+                -I/matlab/extern/include -I/nrn/include \
+                -c source/neuron_api.cpp -o build/neuron_api.o
+              g++ -shared -static-libstdc++ -L/matlab/bin/glnxa64 \
+                build/neuron_api.o -lmex -lmx -ldl -o build/neuron_api.mexa64
+            '
+          highest=$(objdump -T build/neuron_api.mexa64 build/libmodlreg.so "$NRN_DATA/lib/libnrniv.so" \
+            | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -1)
+          echo "Highest glibc version needed: $highest"
+          if [[ $(printf '%s\n' "$highest" GLIBC_2.28 | sort -V | tail -1) != GLIBC_2.28 ]]; then
+            echo "::error::the bundle needs $highest, newer than glibc 2.28"
+            exit 1
+          fi
+
+      - name: Collect the Linux bundle
+        run: |
+          mkdir -p bundle
+          cp build/neuron_api.mexa64 bundle/
+          python ci/neuron_wheel.py bundle glnxa64 bundle build/libmodlreg.so
+
+      # Runs the real neuron_api.cpp loader against the bundle with a stub
+      # mex.h, in an empty environment. No MATLAB license involved.
+      - name: Smoke-test the bundle without MATLAB
+        run: bash ci/smoke/run_smoke.sh bundle/nrn/glnxa64 "$NRN_INCLUDE"
+
+      # MATLAB runs from inside stage/: it searches the current folder first,
+      # and the repo root's +neuron would otherwise shadow stage's.
+      - name: Stage the toolbox
+        run: bash ci/stage_toolbox.sh stage bundle
+
+      - name: Run an action potential in MATLAB with the bundle
+        timeout-minutes: 10
+        uses: matlab-actions/run-command@v3
+        with:
+          command: addpath("ci"); cd("stage"); addpath(pwd); smoke_toolbox
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle-glnxa64
+          path: bundle/
+          if-no-files-found: error
+
+  macos:
+    name: Build for macOS (Apple silicon)
+    # macos-14 is retired ("configuration ... not supported", 2026-12-04).
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install NEURON from PyPI
+        run: |
+          python -m pip install "$NEURON_PIP"
+          python ci/neuron_wheel.py locate >> "$GITHUB_ENV"
+
+      - uses: matlab-actions/setup-matlab@v3
+        with:
+          release: ${{ env.MATLAB_RELEASE }}
+
+      - name: Find matlabroot
+        run: |
+          root=$(python -c 'import os, shutil, sys; print(os.path.dirname(os.path.dirname(os.path.realpath(shutil.which("matlab")))))')
+          test -f "$root/extern/include/mex.h"
+          test -f "$root/bin/maca64/libmex.dylib"
+          echo "MATLAB_ROOT=$root" >> "$GITHUB_ENV"
+
+      # install.sh's direct-compiler path for macOS (clang++, not `mex`, so
+      # the runner's Xcode does not have to be one that MATLAB's mex knows).
+      # Instead of install.sh's -rpath to this runner's MATLAB, which would be
+      # wrong elsewhere, @executable_path: MATLAB's own executable sits in
+      # bin/maca64 next to libmex. The deployment target is libmex's own, as
+      # in install.sh.
+      - name: Build libmodlreg and the MEX
+        run: |
+          mkdir -p build
+          target=$(vtool -show-build "$MATLAB_ROOT/bin/maca64/libmex.dylib" | awk '/minos/{print $2; exit}')
+          echo "macOS deployment target: ${target:=11.0}"
+          cc -O2 -arch arm64 -mmacosx-version-min="$target" -dynamiclib -undefined dynamic_lookup \
+            -o build/libmodlreg.dylib source/modl_reg.c
+          clang++ -std=c++17 -O2 -arch arm64 -mmacosx-version-min="$target" -fPIC -DMATLAB_MEX_FILE \
+            -I"$MATLAB_ROOT/extern/include" -I"$NRN_INCLUDE" \
+            -c source/neuron_api.cpp -o build/neuron_api.o
+          clang++ -arch arm64 -mmacosx-version-min="$target" -bundle \
+            -L"$MATLAB_ROOT/bin/maca64" -Wl,-rpath,@executable_path \
+            build/neuron_api.o -lmex -lmx -o build/neuron_api.mexmaca64
+
+      - name: Collect the macOS bundle
+        run: |
+          mkdir -p bundle
+          cp build/neuron_api.mexmaca64 bundle/
+          python ci/neuron_wheel.py bundle maca64 bundle build/libmodlreg.dylib
+
+      - name: Stage the toolbox
+        run: bash ci/stage_toolbox.sh stage bundle
+
+      - name: Run an action potential in MATLAB with the bundle
+        timeout-minutes: 10
+        uses: matlab-actions/run-command@v3
+        with:
+          command: addpath("ci"); cd("stage"); addpath(pwd); smoke_toolbox
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle-maca64
+          path: bundle/
+          if-no-files-found: error
+
+  windows:
+    name: Build for Windows
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install NEURON from PyPI
+        run: |
+          python -m pip install "$NEURON_PIP_WINDOWS"
+          python ci/neuron_wheel.py locate >> "$GITHUB_ENV"
+
+      - uses: matlab-actions/setup-matlab@v3
+        with:
+          release: ${{ env.MATLAB_RELEASE }}
+
+      # MATLAB's mex with Visual Studio 2022, which install.bat also tries
+      # first. No libmodlreg on Windows (neuron_api.cpp skips it there).
+      - name: Build the MEX
+        uses: matlab-actions/run-command@v3
+        with:
+          command: |
+            mkdir('build');
+            mex('COMPFLAGS=$COMPFLAGS /std:c++17', ['-I' getenv('NRN_INCLUDE')], 'source/neuron_api.cpp', '-outdir', 'build', '-output', 'neuron_api')
+
+      - name: Collect the Windows bundle
+        run: |
+          mkdir -p bundle
+          cp build/neuron_api.mexw64 bundle/
+          python ci/neuron_wheel.py bundle win64 bundle
+
+      - name: Stage the toolbox
+        run: bash ci/stage_toolbox.sh stage bundle
+
+      - name: Run an action potential in MATLAB with the bundle
+        timeout-minutes: 10
+        uses: matlab-actions/run-command@v3
+        with:
+          command: addpath("ci"); cd("stage"); addpath(pwd); smoke_toolbox
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle-win64
+          path: bundle/
+          if-no-files-found: error
+
+  package:
+    name: Package the .mltbx
+    needs: [linux, macos, windows]
+    # Pull requests package whichever platforms built (Linux at least). A
+    # release (tag) needs all three, so it never ships a platform short.
+    if: >-
+      !cancelled() && needs.linux.result == 'success' &&
+      (github.ref_type != 'tag' ||
+       (needs.macos.result == 'success' && needs.windows.result == 'success'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Work out the toolbox version
+        id: version
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version=${GITHUB_REF_NAME#v}
+            # File Exchange accepts digits only (major.minor.patch), and the
+            # .mltbx version must equal the GitHub release version.
+            if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::tag $GITHUB_REF_NAME must look like v1.2.3 for File Exchange"
+              exit 1
+            fi
+          else
+            version=0.0.0
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bundle-*
+          path: bundles
+
+      - name: Stage the toolbox with every platform's bundle
+        run: |
+          bash ci/stage_toolbox.sh stage bundles/* | tee staged.txt
+          {
+            echo "### Platforms with bundled NEURON"
+            grep '^Bundled NEURON for' staged.txt | sed 's/^/- /'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: matlab-actions/setup-matlab@v3
+        with:
+          release: ${{ env.MATLAB_RELEASE }}
+
+      - name: Package the .mltbx
+        uses: matlab-actions/run-command@v3
+        with:
+          command: addpath("ci"); package_toolbox("stage", "${{ steps.version.outputs.version }}", "dist/NEURON_Toolbox.mltbx")
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NEURON_Toolbox-mltbx
+          path: dist/NEURON_Toolbox.mltbx
+          if-no-files-found: error
+
+  # The toolbox's own tests, against the Linux bundle. Informational: on the
+  # CI runner, test_mod fails because nrnivmodl builds with the runner's newer
+  # g++ (GLIBCXX_3.4.32) and MATLAB's own libstdc++ is older; that is the
+  # runner, not the bundle. Tests that draw figures can hang without a display.
+  linux-tests:
+    name: Toolbox tests on Linux (informational)
+    needs: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # test_mod runs nrnivmodl from the pip-installed NEURON.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - run: python -m pip install "$NEURON_PIP"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: bundle-glnxa64
+          path: bundle
+
+      - run: bash ci/stage_toolbox.sh stage bundle
+
+      - uses: matlab-actions/setup-matlab@v3
+        with:
+          release: ${{ env.MATLAB_RELEASE }}
+
+      - name: Run the toolbox tests in MATLAB
+        continue-on-error: true
+        timeout-minutes: 15
+        uses: matlab-actions/run-command@v3
+        with:
+          command: cd("stage"); addpath(pwd); addpath(genpath("examples")); suite = testsuite(["tests.test_base_functionality", "tests.test_init", "tests.test_input", "tests.test_morphology", "tests.test_simulation"]); results = run(suite); disp(table(results)); assertSuccess(results);
+
+      - name: Run the plotting tests in MATLAB (may hang headless)
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: matlab-actions/run-command@v3
+        with:
+          command: cd("stage"); addpath(pwd); addpath(genpath("examples")); results = runtests("tests.test_plotting"); disp(table(results));
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: NEURON_Toolbox-mltbx
+          path: dist
+
+      # The .mltbx has to be on the release when it is published: if File
+      # Exchange sees the release first, it serves the source zip instead.
+      # Passing the file to `gh release create` uploads it before publishing.
+      - name: Publish the GitHub release with the .mltbx attached
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/NEURON_Toolbox.mltbx \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "NEURON Toolbox $GITHUB_REF_NAME" \
+            --generate-notes
