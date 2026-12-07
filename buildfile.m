@@ -26,14 +26,11 @@ end
 
 
 function downloadNeuronTask(context)
-% Download the NEURON wheel from PyPI and extract its bin, include, lib
-% and share folders into toolbox/nrn (Linux only).
+% Download the neuron whl package and install it in the toolbox folder
 
-if ~strcmp(computer("arch"), "glnxa64")
-    error("downloadNeuron:UnsupportedPlatform", ...
-        "This task only supports Linux (glnxa64); detected '%s'.", ...
-        computer("arch"));
-end
+% Tested only on Linux, not sure if this works for Windows and Mac
+% The approach should work, not sure if there are platform dependent
+% glitches
 
 % Change these to use a different NEURON release or Python ABI.
 neuronVersion = "9.0.2";
@@ -41,25 +38,19 @@ pythonVersion = "3.14";
 
 root = context.Plan.RootFolder;
 addpath(fullfile(root, "buildutils"));
-pathCleanup = onCleanup(@() rmpath(fullfile(root, "buildutils")));
 
+% Download the whl file within tmp folder, not sure that the behavior will
+% be for windows
 workDir = string(tempname);
 mkdir(workDir);
-workCleanup = onCleanup(@() rmdir(workDir, "s"));
-
-% PyPIClient picks the manylinux wheel for this machine and verifies its
-% sha256 digest.
-client = PyPIClient("neuron", RepoUrl = "https://mw-python-repository.mathworks.com/artifactory/api/pypi/pypi-repos/simple");
-wheelFile = client.download(Version=neuronVersion, ...
+pyPINeuron = PyPIClient("neuron", RepoUrl = "https://mw-python-repository.mathworks.com/artifactory/api/pypi/pypi-repos/simple");
+wheelFile = pyPINeuron.download(Version=neuronVersion, ...
     PythonVersion=pythonVersion, Destination=workDir);
 
-% Wheels are zip archives; give it a .zip name for unzip.
-zipFile = fullfile(workDir, "neuron.zip");
-movefile(wheelFile, zipFile);
-extractDir = fullfile(workDir, "extracted");
-unzip(zipFile, extractDir);
+% Extract the wheel file within the project root
+extractDir = fullfile("extracted");
+unzip(wheelFile, extractDir);
 
-% The NEURON wheel ships its native tree under neuron/.data.
 dataDir = fullfile(extractDir, "neuron", ".data");
 if ~isfolder(dataDir)
     error("downloadNeuron:LayoutError", ...
@@ -76,6 +67,6 @@ for name = ["bin", "include", "lib", "share"]
         copyfile(src, fullfile(destDir, name), "f");
     end
 end
-
+rmpath(fullfile(root, "buildutils"));
 fprintf(" => NEURON %s extracted to %s\n", neuronVersion, destDir);
 end
