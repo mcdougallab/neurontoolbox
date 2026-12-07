@@ -25,45 +25,51 @@ status = system("cc -shared -fPIC -o ./toolbox/libmodelreg.so ./source/modl_reg.
 end
 
 
-function downloadNeuronTask(~)
-% Download and extract the NEURON wheel package (Linux only)
+function downloadNeuronTask(context)
+% Download the NEURON wheel from PyPI and extract its bin, include, lib
+% and share folders into toolbox/nrn (Linux only).
 
 if ~strcmp(computer("arch"), "glnxa64")
     error("downloadNeuron:UnsupportedPlatform", ...
         "This task only supports Linux (glnxa64); detected '%s'.", ...
         computer("arch"));
 end
-% Change this URL for different versions of Neuron
-wheelUrl = "https://github.com/neuronsimulator/nrn/releases/download/" + ...
-    "msvc-wheel-dev/neuron_nightly-9.0.2.dev298-cp314-cp314-" + ...
-    "manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl";
 
-destDir = fullfile("toolbox", "nrn");
-nrnExtractDir = "temp";
-mkdir(nrnExtractDir);
-cleanup = onCleanup(@() rmdir(nrnExtractDir, "s"));
+% Change these to use a different NEURON release or Python ABI.
+neuronVersion = "9.0.2";
+pythonVersion = "3.14";
 
-% Wheels use the .whl extension but unzip requires a .zip name.
-wheelFile = fullfile(nrnExtractDir, "neuron.zip");
-fprintf("Downloading NEURON wheel...\n");
-websave(wheelFile, wheelUrl);
+root = context.Plan.RootFolder;
+addpath(fullfile(root, "buildutils"));
+pathCleanup = onCleanup(@() rmpath(fullfile(root, "buildutils")));
 
-extractDir = fullfile(nrnExtractDir, "extracted");
-unzip(wheelFile, extractDir);
+workDir = string(tempname);
+mkdir(workDir);
+workCleanup = onCleanup(@() rmdir(workDir, "s"));
 
-% Locate the "<dist>.data/data" directory that holds bin/include/lib/share.
-dataDirs = dir(fullfile(extractDir,"neuron", ".data"));
-dataDirs = dataDirs([dataDirs.isdir]);
-if isempty(dataDirs)
+% PyPIClient picks the manylinux wheel for this machine and verifies its
+% sha256 digest.
+client = PyPIClient("neuron", RepoUrl = "https://mw-python-repository.mathworks.com/artifactory/api/pypi/pypi-repos/simple");
+wheelFile = client.download(Version=neuronVersion, ...
+    PythonVersion=pythonVersion, Destination=workDir);
+
+% Wheels are zip archives; give it a .zip name for unzip.
+zipFile = fullfile(workDir, "neuron.zip");
+movefile(wheelFile, zipFile);
+extractDir = fullfile(workDir, "extracted");
+unzip(zipFile, extractDir);
+
+% The NEURON wheel ships its native tree under neuron/.data.
+dataDir = fullfile(extractDir, "neuron", ".data");
+if ~isfolder(dataDir)
     error("downloadNeuron:LayoutError", ...
-        "Could not find a '*.data/data' directory in the wheel.");
+        "Could not find 'neuron/.data' in %s.", wheelFile);
 end
-dataDir = fullfile(dataDirs(1).folder, dataDirs(1).name);
 
+destDir = fullfile(root, "toolbox", "nrn");
 if ~isfolder(destDir)
     mkdir(destDir);
 end
-
 for name = ["bin", "include", "lib", "share"]
     src = fullfile(dataDir, name);
     if isfolder(src)
@@ -71,6 +77,5 @@ for name = ["bin", "include", "lib", "share"]
     end
 end
 
-fprintf("NEURON wheel extracted to %s\n", destDir);
-cleanup;
+fprintf(" => NEURON %s extracted to %s\n", neuronVersion, destDir);
 end
