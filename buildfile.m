@@ -43,7 +43,7 @@ addpath(fullfile(root, "buildutils"));
 % be for windows
 workDir = string(tempname);
 mkdir(workDir);
-pyPINeuron = PyPIClient("neuron", RepoUrl = "https://mw-python-repository.mathworks.com/artifactory/api/pypi/pypi-repos/simple");
+pyPINeuron = PyPIClient("neuron");
 wheelFile = pyPINeuron.download(Version=neuronVersion, ...
     PythonVersion=pythonVersion, Destination=workDir);
 
