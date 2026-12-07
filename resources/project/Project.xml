@@ -564,6 +564,12 @@
                 </File>
             </File>
         </File>
+        <File Location="buildutils">
+            <Info/>
+            <DIR_SIGNIFIER Location="1">
+                <Info/>
+            </DIR_SIGNIFIER>
+        </File>
     </Files>
     <Categories Location="Root">
         <Category Location="FileClassCategory">
@@ -615,6 +621,9 @@
         </Reference>
         <Reference Location="d87cf1fc-285b-4902-a4dd-75dc8942c729">
             <Info Ref="toolbox/examples/morphology" Type="Relative"/>
+        </Reference>
+        <Reference Location="b5e04265-b569-426f-be52-3899a54a9d93">
+            <Info Ref="buildutils" Type="Relative"/>
         </Reference>
     </ProjectPath>
 </project>
